@@ -591,89 +591,179 @@ class WebSeleniumClient:
             try:
                 print("开始获取AI回复...")
                 
-                # 增加等待时间，让豆包有足够的时间生成回复
+                # 增加等待时间，让豆包有足够的时间生成回复（分析PDF需要更长时间）
                 print("等待回复生成...")
                 total_wait_time = 0
-                max_wait_time = 20  # 最大等待20秒
+                max_wait_time = 180  # 最大等待180秒，PDF分析需要更多时间
+                
+                # 记录之前获取到的回复，用于检测回复是否在增长
+                previous_response = ""
                 
                 while total_wait_time < max_wait_time:
                     print(f"已等待 {total_wait_time} 秒，还需等待 {max_wait_time - total_wait_time} 秒...")
-                    time.sleep(5)  # 每次等待5秒
-                    total_wait_time += 5
+                    time.sleep(10)  # 每次等待10秒，更频繁地检查回复
+                    total_wait_time += 10
                     
-                    # 查找所有消息元素（支持多种选择器）
-                    message_selectors = [
-                        "div[class*='message']",
-                        "div[class*='chat']",
-                        "div[class*='conversation']",
-                        "div[class*='dialogue']",
-                        "div[class*='item']"
+                    # 获取当前页面的所有可见文本，作为最后的备选
+                    try:
+                        full_page_text = self.driver.find_element(By.TAG_NAME, "body").text
+                    except:
+                        full_page_text = ""
+                    
+                    # 1. 查找聊天容器，包含所有聊天记录
+                    chat_container_selectors = [
+                        "div[class*='chat-container'], div[class*='conversation-container']",
+                        "div[class*='message-list'], div[class*='chat-list']",
+                        "main[role='main']",
+                        "div[id*='chat']",
+                        "body > div > div > div:nth-child(2)"  # 最后尝试通用选择器
                     ]
                     
-                    messages = []
-                    for selector in message_selectors:
+                    chat_container = None
+                    for selector in chat_container_selectors:
                         try:
-                            messages = self.driver.find_elements(By.CSS_SELECTOR, selector)
-                            if messages:
-                                print(f"找到 {len(messages)} 条消息，使用选择器: {selector}")
+                            containers = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                            if containers:
+                                # 选择包含最多文本内容的容器
+                                chat_container = max(containers, key=lambda c: len(c.text))
+                                print(f"找到聊天容器，使用选择器: {selector}")
                                 break
                         except Exception as e:
-                            print(f"选择器 {selector} 查找消息失败: {e}")
+                            print(f"选择器 {selector} 查找聊天容器失败: {e}")
                             continue
                     
-                    if messages:
-                        # 从后往前查找，找到最新的AI回复
-                        print("查找最新的AI回复...")
-                        for i, message in enumerate(reversed(messages)):
-                            try:
-                                # 只检查最近的5条消息，避免处理太多旧消息
-                                if i >= 5:
-                                    break
+                    if not chat_container:
+                        print("未找到聊天容器，尝试从页面文本提取...")
+                        # 从页面文本尝试提取AI回复
+                        if full_page_text:
+                            # 查找包含PDF分析关键词的段落
+                            lines = full_page_text.splitlines()
+                            ai_response_lines = []
+                            capturing = False
+                            
+                            for line in lines:
+                                # 开始捕获AI回复
+                                if any(keyword in line for keyword in ["豆包", "AI", "分析", "总结", "提取"]):
+                                    capturing = True
+                                
+                                if capturing:
+                                    ai_response_lines.append(line)
                                     
-                                # 获取消息的完整HTML，用于调试
-                                message_html = message.get_attribute("outerHTML")
-                                message_text = message.text.strip()
-                                print(f"\n第 {i+1} 条消息信息:")
-                                print(f"  文本内容: {message_text[:100]}...")
-                                print(f"  包含'豆包'关键词: {'豆包' in message_text}")
-                                print(f"  包含'AI'关键词: {'AI' in message_text.upper()}")
-                                print(f"  消息长度: {len(message_text)} 字符")
-                                
-                                # 豆包的AI回复通常有以下特征：
-                                # 1. 包含'豆包'关键词
-                                # 2. 文本长度较长（超过20个字符）
-                                # 3. 不是用户输入的消息
-                                if "豆包" in message_text and len(message_text) > 20:
-                                    print("找到疑似AI回复！")
-                                    return message_text
-                                
-                                # 也可能是其他形式的回复
-                                if len(message_text) > 50 and "你好" in message_text:
-                                    print("找到疑似AI回复！")
-                                    return message_text
-                            except Exception as e:
-                                print(f"处理消息时出错: {e}")
-                                continue
+                                # 停止捕获（如果遇到用户输入的提示）
+                                if "请输入" in line or "提问" in line or len(ai_response_lines) > 50:
+                                    break
+                            
+                            if ai_response_lines:
+                                ai_response = "\n".join(ai_response_lines)
+                                if len(ai_response) > 100:
+                                    print("从页面文本中提取到AI回复！")
+                                    return ai_response
+                        continue
+                    
+                    # 2. 直接从聊天容器获取文本，避免复杂的消息元素查找
+                    container_text = chat_container.text
+                    if not container_text:
+                        print("聊天容器没有文本内容，继续等待...")
+                        continue
+                    
+                    # 3. 智能提取AI回复
+                    print("从聊天容器提取AI回复...")
+                    
+                    # 豆包的消息顺序：用户消息 -> AI回复
+                    # 我们需要找到最新的AI回复，通常在用户消息之后
+                    
+                    # 查找用户消息的位置（包含"请帮我分析这个PDF文件"的消息）
+                    user_query = "请帮我分析这个PDF文件"
+                    if user_query not in container_text:
+                        user_query = "请分析我刚刚上传的PDF文件"
+                    
+                    query_index = container_text.find(user_query)
+                    if query_index == -1:
+                        print("未找到用户查询，尝试其他方式提取...")
+                        # 尝试查找包含PDF分析关键词的段落
+                        lines = container_text.splitlines()
+                        for i, line in enumerate(lines):
+                            if any(keyword in line for keyword in ["PDF", "文件", "分析", "总结", "提取"]):
+                                # 从这里开始提取后面的内容
+                                ai_response = "\n".join(lines[i:])
+                                if len(ai_response) > 50:
+                                    print("找到PDF相关内容，返回作为AI回复！")
+                                    return ai_response
+                        continue
+                    
+                    # 从用户消息之后开始提取AI回复
+                    ai_response = container_text[query_index + len(user_query):].strip()
+                    
+                    # 过滤掉无关内容
+                    # 查找结束标记（如输入框提示、其他按钮文本等）
+                    end_markers = ["请输入", "提问", "新对话", "历史对话", "手机版对话"]
+                    for marker in end_markers:
+                        end_index = ai_response.find(marker)
+                        if end_index != -1:
+                            ai_response = ai_response[:end_index].strip()
+                            break
+                    
+                    # 清理回复内容
+                    ai_response = ai_response.strip()
+                    
+                    # 4. 验证AI回复的质量
+                    if ai_response:
+                        print(f"\n提取到的AI回复信息:")
+                        print(f"  文本长度: {len(ai_response)} 字符")
+                        print(f"  前150字符: {ai_response[:150]}...")
+                        
+                        # 检查是否包含PDF分析相关关键词
+                        pdf_keywords = ["分析", "总结", "提取", "关键", "观点", "内容", "PDF", "文件"]
+                        has_pdf_keywords = any(keyword in ai_response for keyword in pdf_keywords)
+                        
+                        # 接受以下情况的回复：
+                        # 1. 长文本回复（> 200字符）
+                        # 2. 包含PDF关键词且长度适中（> 80字符）
+                        # 3. 回复在增长（说明AI还在生成，暂时不返回）
+                        if len(ai_response) > 200:
+                            print("  ✅ 找到完整的长文本AI回复！")
+                            return ai_response
+                        elif has_pdf_keywords and len(ai_response) > 80:
+                            print("  ✅ 找到包含PDF关键词的AI回复！")
+                            return ai_response
+                        elif len(ai_response) > len(previous_response):
+                            print("  ⏳ AI回复正在生成中，继续等待...")
+                            previous_response = ai_response
+                        elif len(ai_response) > 50:
+                            print("  ✅ 找到符合条件的AI回复！")
+                            return ai_response
                 
-                # 如果等待超时，尝试获取页面所有可见文本
-                print("\n等待超时，尝试获取页面所有可见文本...")
-                page_text = self.driver.find_element(By.TAG_NAME, "body").text
-                print(f"获取到页面文本，长度: {len(page_text)} 字符")
-                print(f"页面文本内容: {page_text}")
+                # 如果等待超时，返回之前获取到的最佳回复
+                if previous_response and len(previous_response) > 50:
+                    print("\n等待超时，但已获取到部分AI回复，返回已生成的内容...")
+                    return previous_response
                 
-                # 尝试从页面文本中提取AI回复
-                lines = page_text.split("\n")
-                print(f"页面文本共 {len(lines)} 行")
+                # 如果没有获取到有效回复，尝试从页面文本提取
+                if full_page_text:
+                    print("\n等待超时，尝试从完整页面文本提取...")
+                    # 查找包含PDF分析关键词的段落
+                    lines = full_page_text.splitlines()
+                    for i, line in enumerate(lines):
+                        if any(keyword in line for keyword in ["PDF", "文件", "分析", "总结", "提取"]):
+                            # 从这里开始提取后面的50行
+                            ai_response = "\n".join(lines[i:i+50])
+                            if len(ai_response) > 100:
+                                print("从页面文本中提取到AI回复！")
+                                return ai_response
                 
-                # 查找包含'豆包'的行
-                for i, line in enumerate(lines):
-                    if "豆包" in line and len(line) > 20:
-                        print(f"找到疑似AI回复，第 {i+1} 行: {line[:100]}...")
-                        # 返回从这一行开始的所有文本
-                        return "\n".join(lines[i:])
+                # 最后的备选方案：返回友好提示
+                print("\n等待超时，AI可能还在分析中...")
                 
-                # 如果没有找到，返回最后几行
-                return "\n".join(lines[-20:])  # 返回最后20行
+                # 尝试获取页面截图用于调试
+                screenshot_path = "debug_screenshot.png"
+                self.driver.save_screenshot(screenshot_path)
+                print(f"已保存调试截图到: {screenshot_path}")
+                
+                return "豆包正在分析PDF，请手动查看浏览器中的完整分析结果。\n\n" + \
+                       "分析完成后，您可以：\n" + \
+                       "1. 点击分析结果右下角的'复制'按钮\n" + \
+                       "2. 在豆包页面完成分析后，运行 copy_doubao_result.py 保存结果到文件\n\n" + \
+                       "注意：PDF分析需要较长时间，请耐心等待豆包完成分析。"
                 
             except Exception as e:
                 print(f"获取回复失败: {e}")
@@ -682,12 +772,10 @@ class WebSeleniumClient:
                 self.driver.save_screenshot(screenshot_path)
                 print(f"已保存调试截图到: {screenshot_path}")
                 
-                # 即使发生异常，也尝试返回页面文本
-                try:
-                    page_text = self.driver.find_element(By.TAG_NAME, "body").text
-                    return page_text
-                except:
-                    return f"获取回复失败: {str(e)}"
+                # 返回友好的错误信息
+                return f"获取回复时发生错误: {str(e)}\n\n" + \
+                       "请手动查看浏览器中的分析结果，或重试程序。\n\n" + \
+                       "错误详情已保存到调试截图中。"
             
         else:
             raise ValueError(f"不支持的模型: {self.model}")
