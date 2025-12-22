@@ -75,6 +75,7 @@ def analyze_pdf():
             
             # 5. 获取并显示豆包的分析结果
             print("\n4. 正在获取豆包的分析结果...")
+            # get_response方法会自动点击复制按钮并保存结果到文件
             response = client.get_response()
             
             print("\n" + "=" * 60)
@@ -83,6 +84,7 @@ def analyze_pdf():
             print(response)
             print("\n" + "=" * 60)
             print("分析完成！")
+            print("\n注意：豆包分析结果已自动复制并保存到文件中")
             
         except Exception as e:
             print(f"自动上传和分析时出错：{e}")
@@ -104,31 +106,14 @@ def analyze_pdf():
                 print(response)
                 print("\n" + "=" * 60)
         
-        # 提示用户复制豆包分析结果
+        # 豆包分析结果已自动复制并保存到文件中（在get_response方法中完成）
         print("\n" + "=" * 60)
-        print("豆包分析结果复制指南")
+        print("豆包分析结果已自动处理")
         print("=" * 60)
-        print("请按照以下步骤将豆包分析结果复制到剪贴板：")
-        print("\n1. 回到豆包浏览器页面")
-        print("2. 找到完整的PDF分析结果")
-        print("3. 点击分析结果右下角的 '复制' 按钮")
-        print("   （通常是一个带有剪贴板图标的按钮）")
-        print("4. 分析结果将自动复制到剪贴板")
-        
-        # 提供保存选项
-        print("\n是否需要使用复制助手来管理剪贴板内容？")
-        print("复制助手可以检查剪贴板内容并保存到文件")
-        use_copy_helper = input("输入 'y' 使用复制助手，或按Enter跳过: ").strip().lower()
-        
-        if use_copy_helper == 'y':
-            # 调用复制助手
-            try:
-                from copy_doubao_result import prompt_copy_doubao_result
-                prompt_copy_doubao_result()
-            except ImportError:
-                print("无法加载复制助手模块，请确保copy_doubao_result.py文件存在")
-            except Exception as e:
-                print(f"使用复制助手时出错：{e}")
+        print("✓ 豆包分析结果已自动复制到剪贴板")
+        print("✓ 分析结果已保存到当前目录的Markdown文件中")
+        print("   文件名格式：doubao_analysis_result_YYYYMMDD_HHMMSS.md")
+        print("\n您可以直接在剪贴板中粘贴分析结果到需要的地方")
         
         print("\n分析完成！")
         

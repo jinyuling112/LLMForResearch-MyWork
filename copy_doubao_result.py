@@ -87,6 +87,50 @@ def integrate_with_analysis():
         print("\n✗ 剪贴板内容为空，请手动复制分析结果")
         return None
 
+def auto_save_clipboard_content():
+    """
+    自动处理剪贴板内容并保存为Markdown文件
+    用于自动点击复制按钮后保存内容
+    
+    Returns:
+        tuple: (成功状态, 生成的文件路径或错误信息)
+    """
+    try:
+        print("\n" + "=" * 70)
+        print("自动处理豆包分析结果")
+        print("=" * 70)
+        
+        # 等待剪贴板内容更新
+        print("正在检查剪贴板内容...")
+        time.sleep(2)
+        
+        clipboard_content = pyperclip.paste()
+        
+        if clipboard_content:
+            print(f"✓ 成功获取剪贴板内容，长度: {len(clipboard_content)} 字符")
+            
+            # 生成文件名和完整路径
+            timestamp = time.strftime("%Y%m%d_%H%M%S")
+            filename = f"doubao_analysis_result_{timestamp}.md"
+            file_path = os.path.abspath(filename)
+            
+            # 实际保存文件
+            with open(file_path, "w", encoding="utf-8") as f:
+                f.write(clipboard_content)
+            
+            print(f"✓ 分析结果已保存到文件: {file_path}")
+            
+            return True, file_path
+        else:
+            error_msg = "✗ 剪贴板内容为空，可能是自动复制失败"
+            print(error_msg)
+            return False, error_msg
+            
+    except Exception as e:
+        error_msg = f"✗ 自动处理失败: {str(e)}"
+        print(error_msg)
+        return False, error_msg
+
 if __name__ == "__main__":
     # 检查是否安装了pyperclip
     try:

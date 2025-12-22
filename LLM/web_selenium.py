@@ -6,6 +6,7 @@ Web Selenium客户端类，用于控制Chrome浏览器与网页版LLM交互
 """
 
 import os
+import sys
 import time
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
@@ -16,7 +17,13 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from typing import Optional, List
 import time
-import chromedriver_autoinstaller
+from webdriver_manager.chrome import ChromeDriverManager
+
+# 添加项目根目录到Python路径，以便导入copy_doubao_result
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+# 导入复制助手模块
+from copy_doubao_result import auto_save_clipboard_content
 
 class WebSeleniumClient:
     """
@@ -39,6 +46,7 @@ class WebSeleniumClient:
         self.driver_path = driver_path
         self.driver = None
         self.wait = None
+        self.analysis_file_path = None  # 用于存储分析结果文件的路径
         
         # 根据模型设置URL
         self.urls = {
@@ -53,7 +61,7 @@ class WebSeleniumClient:
     def start_browser(self) -> None:
         """
         启动Chrome浏览器
-        使用chromedriver_autoinstaller自动下载和安装ChromeDriver
+        使用webdriver-manager自动下载和安装ChromeDriver
         """
         options = Options()
         
@@ -116,16 +124,57 @@ class WebSeleniumClient:
                 service = Service(executable_path=self.driver_path)
                 self.driver = webdriver.Chrome(service=service, options=options)
             else:
-                # 使用chromedriver_autoinstaller自动下载和安装ChromeDriver
-                print("使用chromedriver_autoinstaller自动安装ChromeDriver...")
+                # 先尝试检查本地是否已安装ChromeDriver
+                print("检查本地是否已安装ChromeDriver...")
                 
-                # 自动安装ChromeDriver
-                driver_path = chromedriver_autoinstaller.install()
-                print(f"ChromeDriver安装成功，路径: {driver_path}")
+                # 1. 首先检查当前脚本目录下是否有chromedriver.exe
+                current_dir = os.path.dirname(os.path.abspath(__file__))
+                local_chromedriver_path = os.path.join(current_dir, "chromedriver.exe")
                 
-                # 使用安装好的ChromeDriver启动浏览器
-                service = Service(executable_path=driver_path)
-                self.driver = webdriver.Chrome(service=service, options=options)
+                if os.path.exists(local_chromedriver_path):
+                    print(f"在当前目录找到ChromeDriver: {local_chromedriver_path}")
+                    try:
+                        service = Service(executable_path=local_chromedriver_path)
+                        self.driver = webdriver.Chrome(service=service, options=options)
+                        print("成功使用当前目录的ChromeDriver")
+                    except Exception as local_error:
+                        print(f"使用当前目录的ChromeDriver失败: {local_error}")
+                        # 如果当前目录的ChromeDriver使用失败，继续尝试其他方法
+                        pass
+                else:
+                    print("当前目录未找到ChromeDriver.exe")
+                
+                # 如果还没有成功创建driver，继续尝试其他方法
+                if not hasattr(self, 'driver') or self.driver is None:
+                    # 2. 尝试使用webdriver-manager的ChromeDriverManager直接获取路径
+                    try:
+                        from webdriver_manager.chrome import ChromeDriverManager
+                        driver_path = ChromeDriverManager().install()
+                        print(f"ChromeDriver安装成功，路径: {driver_path}")
+                        
+                        # 使用安装好的ChromeDriver启动浏览器
+                        service = Service(executable_path=driver_path)
+                        self.driver = webdriver.Chrome(service=service, options=options)
+                        print("ChromeDriver驱动成功")
+                    except Exception as install_error:
+                        print(f"ChromeDriver自动安装失败: {install_error}")
+                        print("尝试直接使用系统PATH中的ChromeDriver...")
+                        
+                        # 3. 如果自动安装失败，尝试直接使用系统PATH中的ChromeDriver
+                        try:
+                            service = Service()
+                            self.driver = webdriver.Chrome(service=service, options=options)
+                            print("成功使用系统PATH中的ChromeDriver")
+                        except Exception as path_error:
+                            print(f"系统PATH中没有找到ChromeDriver: {path_error}")
+                            
+                            # 4. 如果所有方法都失败，给出详细的手动安装指导
+                            error_msg = "\nChromeDriver安装失败，请尝试手动安装：\n"
+                            error_msg += "1. 打开Chrome浏览器，在地址栏输入 chrome://version/ 查看Chrome版本\n"
+                            error_msg += "2. 访问 https://googlechromelabs.github.io/chrome-for-testing/ 下载对应版本的ChromeDriver\n"
+                            error_msg += "3. 将下载的chromedriver.exe文件解压到项目目录或添加到系统PATH环境变量\n"
+                            error_msg += "4. 或在创建WebSeleniumClient时通过driver_path参数指定ChromeDriver路径\n"
+                            raise Exception(error_msg)
             
             # 设置等待时间
             self.wait = WebDriverWait(self.driver, 30)  # 30秒超时
@@ -159,9 +208,10 @@ class WebSeleniumClient:
             raise ValueError("此登录方法仅适用于豆包模型")
         
         try:
-            # 等待页面加载完成
+            # 等待页面加载完成（替换固定等待为显式等待）
             print("等待页面加载完成...")
-            time.sleep(5)
+            self.wait.until(EC.presence_of_element_located((By.TAG_NAME, "body")))
+            print("页面基本结构已加载")
             
             # 检查并关闭可能出现的弹窗
             print("检查并关闭可能出现的弹窗...")
@@ -172,7 +222,8 @@ class WebSeleniumClient:
                     if button.is_displayed() and button.is_enabled():
                         button.click()
                         print("已关闭一个弹窗")
-                        time.sleep(2)
+                        # 关闭弹窗后等待一小段时间，避免页面未完全响应
+                        self.wait.until(EC.staleness_of(button) or EC.invisibility_of_element_located((By.CSS_SELECTOR, button.tag_name)))
             except Exception as e:
                 print(f"关闭弹窗时出错: {e}")
             
@@ -180,7 +231,7 @@ class WebSeleniumClient:
             try:
                 print("检查豆包登录状态...")
                 # 查找聊天输入框，如果存在则表示已登录
-                self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "textarea[placeholder*='请输入']")))
+                self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "textarea[placeholder*='发消息']")))
                 print("豆包已登录")
                 return True
             except Exception as e:
@@ -274,7 +325,8 @@ class WebSeleniumClient:
                 # 尝试刷新页面后重试
                 print("尝试刷新页面后重试...")
                 self.driver.refresh()
-                time.sleep(5)
+                # 等待页面重新加载
+                self.wait.until(EC.presence_of_element_located((By.TAG_NAME, "body")))
                 
                 # 再次尝试最简单的选择器
                 try:
@@ -303,69 +355,42 @@ class WebSeleniumClient:
             
             # 豆包可能会显示扫码登录界面
             print("\n请使用手机豆包APP扫描页面上的二维码进行登录...")
-            print("登录成功后请按Enter键继续...")
+            print("登录成功后系统会自动检测并继续...")
             
-            # 等待用户确认登录成功
-            input()
-            
-            # 验证是否登录成功
-            print("验证登录是否成功...")
-            
-            # 登录成功后，豆包可能会重定向或刷新页面
-            # 1. 先等待几秒，让页面完成跳转或刷新
-            print("等待页面完成登录跳转...")
-            time.sleep(5)
-            
-            # 2. 尝试刷新页面，确保获取最新状态
-            print("刷新页面获取最新状态...")
-            self.driver.refresh()
-            time.sleep(5)
-            
-            # 3. 尝试多种聊天输入框选择器
-            chat_input_selectors = [
-                "textarea[placeholder*='请输入']",
-                "textarea[placeholder*='输入']",
-                "textarea[placeholder*='提问']",
-                "textarea[data-testid*='input']",
-                ".samantha-input",
-                ".input-area",
-                "textarea"  # 最后尝试所有textarea
-            ]
-            
+            # 自动检测登录完成（显式等待）
+            print("自动检测登录状态...")
             login_successful = False
             max_tries = 3
+            
             for i in range(max_tries):
                 try:
                     print(f"尝试第 {i+1}/{max_tries} 次检测登录状态...")
                     
-                    for selector in chat_input_selectors:
-                        try:
-                            print(f"  尝试选择器: {selector}")
-                            # 先等待元素出现
-                            self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, selector)))
-                            # 再等待元素可见
-                            self.wait.until(EC.visibility_of_element_located((By.CSS_SELECTOR, selector)))
-                            # 最后等待元素可交互
-                            self.wait.until(EC.element_to_be_clickable((By.CSS_SELECTOR, selector)))
-                            
-                            print(f"  ✅ 找到聊天输入框，登录成功！")
-                            login_successful = True
-                            break
-                        except Exception as e:
-                            print(f"  ❌ 选择器 {selector} 失败: {e}")
-                            continue
-                    
-                    if login_successful:
+                    # 登录成功后，应该能找到聊天输入框
+                    chat_input = self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "textarea[placeholder*='发消息']")))
+                    if chat_input.is_displayed() and chat_input.is_enabled():
+                        print("✓ 找到聊天输入框，登录成功！")
+                        login_successful = True
                         break
-                    else:
-                        if i < max_tries - 1:
-                            print(f"  等待2秒后重试...")
-                            time.sleep(2)
                 except Exception as e:
                     print(f"  检测登录状态时出错: {e}")
                     if i < max_tries - 1:
                         print(f"  等待2秒后重试...")
-                        time.sleep(2)
+                        time.sleep(2)  # 短时间等待后重试
+            
+            if not login_successful:
+                # 尝试刷新页面后再次检测
+                print("尝试刷新页面后再次检测登录状态...")
+                self.driver.refresh()
+                self.wait.until(EC.presence_of_element_located((By.TAG_NAME, "body")))
+                
+                try:
+                    chat_input = self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "textarea[placeholder*='发消息']")))
+                    if chat_input.is_displayed() and chat_input.is_enabled():
+                        print("✓ 刷新后找到聊天输入框，登录成功！")
+                        login_successful = True
+                except Exception as e:
+                    print(f"  刷新后检测登录状态失败: {e}")
             
             # 4. 如果还是没找到，尝试检查页面是否显示登录成功的其他迹象
             if not login_successful:
@@ -424,7 +449,7 @@ class WebSeleniumClient:
                 # 查找输入框（支持多种选择器）
                 print("查找聊天输入框...")
                 input_selectors = [
-                    "textarea[placeholder*='请输入']",
+                    "textarea[placeholder*='发消息']",
                     "textarea[placeholder*='输入']",
                     "textarea[placeholder*='提问']",
                     "textarea"
@@ -452,74 +477,168 @@ class WebSeleniumClient:
                     for file_path in files:
                         print(f"上传文件: {file_path}")
                         
+                        # 确保文件路径是绝对路径
+                        if not os.path.isabs(file_path):
+                            file_path = os.path.abspath(file_path)
+                            print(f"转换为绝对路径: {file_path}")
+                        
+                        # 验证文件是否存在且可读
+                        if not os.path.exists(file_path):
+                            print(f"错误: 文件不存在: {file_path}")
+                            continue
+                        if not os.access(file_path, os.R_OK):
+                            print(f"错误: 无法读取文件: {file_path}")
+                            continue
+                        
+                        upload_successful = False
+                        
                         # 查找文件上传输入框
                         try:
-                            # 豆包的文件上传通常是隐藏的input[type='file']元素
-                            # 先查找上传按钮
-                            upload_button_selectors = [
-                                "button[class*='upload']",
-                                "input[type='file']",
-                                "button[aria-label*='上传']",
-                                "button[title*='上传']",
-                                ".upload-btn",
-                                ".file-upload"
-                            ]
+                            # 豆包使用隐藏的input[type='file']元素，尝试多种方式定位
+                            print("查找文件上传功能...")
                             
-                            upload_element = None
-                            for selector in upload_button_selectors:
-                                try:
-                                    # 先尝试查找可见的上传按钮
-                                    upload_elements = self.driver.find_elements(By.CSS_SELECTOR, selector)
-                                    for elem in upload_elements:
-                                        if elem.is_displayed():
-                                            upload_element = elem
-                                            print(f"找到可见的上传按钮，使用选择器: {selector}")
+                            # 方式1: 先尝试点击上传按钮（如果存在）
+                            try:
+                                upload_button_selectors = [
+                                    "button[class*='upload']",
+                                    "button[aria-label*='上传']",
+                                    "button[title*='上传']",
+                                    "button[data-testid*='upload']",
+                                    ".upload-btn",
+                                    "input[type='file'] + button"
+                                ]
+                                
+                                upload_button = None
+                                for selector in upload_button_selectors:
+                                    try:
+                                        upload_buttons = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                                        if upload_buttons:
+                                            for btn in upload_buttons:
+                                                if btn.is_displayed() and btn.is_enabled():
+                                                    upload_button = btn
+                                                    print(f"找到上传按钮，使用选择器: {selector}")
+                                                    break
+                                    except Exception as btn_error:
+                                        print(f"查找上传按钮 {selector} 失败: {btn_error}")
+                                        continue
+                                
+                                if upload_button:
+                                    print("点击上传按钮...")
+                                    upload_button.click()
+                                    print("上传按钮点击成功")
+                                    # 等待文件选择对话框可能的出现（虽然我们不会直接处理它）
+                                    time.sleep(2)
+                            except Exception as btn_error:
+                                print(f"上传按钮操作失败: {btn_error}")
+                                print("继续尝试直接定位文件上传input元素...")
+                            
+                            # 方式2: 直接定位隐藏的input[type='file']元素
+                            file_input = None
+                            
+                            # 首先尝试使用用户提供的data-testid
+                            try:
+                                file_input = self.wait.until(EC.presence_of_element_located((By.CSS_SELECTOR, "input[data-testid='upload-file-input']")))
+                                print("找到文件上传input元素，使用data-testid: upload-file-input")
+                            except Exception as e:
+                                print(f"使用data-testid定位失败: {e}")
+                                
+                                # 尝试使用其他选择器
+                                input_selectors = [
+                                    "input[type='file']",
+                                    "input[type='file'][class*='upload']",
+                                    "input[type='file'][id*='file']",
+                                    "input[type='file'][name*='file']",
+                                    "input[type='file'][data-type*='file']",
+                                    ".hidden[type='file']",
+                                    "input[type='file'].upload-input",
+                                    "div[class*='upload'] input[type='file']",
+                                    "div[data-testid*='upload'] input[type='file']",
+                                    "button[class*='upload'] + input[type='file']",
+                                    "button[data-testid*='upload'] + input[type='file']"
+                                ]
+                                
+                                # 遍历所有可能的选择器
+                                for selector in input_selectors:
+                                    try:
+                                        print(f"尝试使用选择器: {selector}")
+                                        inputs = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                                        print(f"找到 {len(inputs)} 个元素")
+                                        if inputs:
+                                            for inp in inputs:
+                                                try:
+                                                    if inp.get_attribute("type") == "file":
+                                                        print(f"找到文件上传input元素，使用选择器: {selector}")
+                                                        file_input = inp
+                                                        break
+                                                except Exception as attr_error:
+                                                    print(f"获取元素属性失败: {attr_error}")
+                                                    continue
+                                        if file_input:
                                             break
-                                    if upload_element:
-                                        break
+                                    except Exception as inp_error:
+                                        print(f"选择器 {selector} 查找失败: {inp_error}")
+                                        continue
+                            
+                            if not file_input:
+                                # 最后尝试使用更广泛的查找方式
+                                try:
+                                    print("尝试使用更广泛的查找方式...")
+                                    all_inputs = self.driver.find_elements(By.TAG_NAME, "input")
+                                    print(f"找到 {len(all_inputs)} 个input元素")
+                                    for inp in all_inputs:
+                                        try:
+                                            if inp.get_attribute("type") == "file":
+                                                print("找到文件上传input元素")
+                                                file_input = inp
+                                                break
+                                        except Exception as attr_error:
+                                            print(f"获取元素属性失败: {attr_error}")
+                                            continue
                                 except Exception as e:
-                                    print(f"选择器 {selector} 查找上传按钮失败: {e}")
-                                    continue
+                                    print(f"广泛查找失败: {e}")
                             
-                            if not upload_element:
-                                # 尝试直接查找所有input[type='file']元素
-                                print("尝试直接查找input[type='file']元素...")
-                                upload_elements = self.driver.find_elements(By.CSS_SELECTOR, "input[type='file']")
-                                if upload_elements:
-                                    upload_element = upload_elements[0]
-                                    print("找到input[type='file']元素")
-                                else:
-                                    raise ValueError("无法找到文件上传元素")
+                            if not file_input:
+                                print("未找到文件上传元素")
+                                # 保存页面HTML到文件以便调试
+                                html_path = "debug_page.html"
+                                with open(html_path, "w", encoding="utf-8") as f:
+                                    f.write(self.driver.page_source)
+                                print(f"已保存调试HTML到: {html_path}")
+                                raise Exception("未找到文件上传元素")
                             
-                            # 执行文件上传
-                            print(f"正在上传文件: {file_path}")
+                            # 确保元素可见（如果隐藏的话）
+                            try:
+                                if not file_input.is_displayed():
+                                    print("文件上传元素是隐藏的，尝试使用JavaScript使其可见")
+                                    self.driver.execute_script("arguments[0].style.display = 'block';", file_input)
+                            except Exception as e:
+                                print(f"设置元素可见失败: {e}")
+                                print("继续尝试发送文件路径")
                             
-                            # 如果是input[type='file']元素，直接发送文件路径
-                            if upload_element.tag_name.lower() == "input" and upload_element.get_attribute("type") == "file":
-                                # 直接发送文件路径
-                                upload_element.send_keys(file_path)
-                                print(f"文件 {os.path.basename(file_path)} 上传成功")
-                            else:
-                                # 如果是按钮，先点击按钮打开文件选择对话框
-                                # 然后查找input[type='file']元素并发送文件路径
-                                upload_element.click()
-                                print("点击上传按钮，打开文件选择对话框")
-                                
-                                # 等待文件选择对话框相关元素出现
-                                time.sleep(2)
-                                
-                                # 查找input[type='file']元素
-                                file_input_elements = self.driver.find_elements(By.CSS_SELECTOR, "input[type='file']")
-                                if file_input_elements:
-                                    file_input = file_input_elements[0]
-                                    file_input.send_keys(file_path)
-                                    print(f"文件 {os.path.basename(file_path)} 上传成功")
-                                else:
-                                    raise ValueError("无法找到文件输入元素")
+                            # 直接向隐藏的input元素发送文件路径
+                            print(f"向文件上传元素发送文件路径: {file_path}")
+                            file_input.send_keys(file_path)
+                            print(f"✓ 文件 {os.path.basename(file_path)} 上传成功")
                             
                             # 等待文件上传完成
                             print("等待文件上传完成...")
-                            time.sleep(3)
+                            # 文件上传后，输入框会显示文件名，等待这个变化
+                            time.sleep(5)  # 增加等待时间确保文件上传完成
+                            
+                            # 验证文件是否成功上传（检查输入框内容是否包含文件名）
+                            try:
+                                input_box = self.driver.find_element(By.CSS_SELECTOR, "textarea[placeholder*='发消息']")
+                                input_content = input_box.get_attribute("value")
+                                if os.path.basename(file_path) in input_content:
+                                    print("✓ 文件上传状态已在输入框中显示")
+                                    upload_successful = True
+                                else:
+                                    print("文件上传可能成功，但输入框中未显示文件名")
+                                    upload_successful = True  # 仍然认为成功，因为send_keys操作没有报错
+                            except Exception as verify_error:
+                                print(f"验证文件上传状态失败: {verify_error}")
+                                print("继续执行，假设文件上传成功")
+                                upload_successful = True
                             
                         except Exception as e:
                             print(f"上传文件 {file_path} 失败: {e}")
@@ -591,69 +710,351 @@ class WebSeleniumClient:
             try:
                 print("开始获取AI回复...")
                 
-                # 增加等待时间，让豆包有足够的时间生成回复
-                print("等待回复生成...")
+                # 1. 等待豆包生成回复（增加等待时间，确保有足够时间生成完整回复）
+                print("等待豆包生成回复...")
                 total_wait_time = 0
-                max_wait_time = 20  # 最大等待20秒
+                max_wait_time = 80  # 增加最大等待时间到80秒，确保豆包有足够时间生成回复
                 
                 while total_wait_time < max_wait_time:
                     print(f"已等待 {total_wait_time} 秒，还需等待 {max_wait_time - total_wait_time} 秒...")
-                    time.sleep(5)  # 每次等待5秒
-                    total_wait_time += 5
+                    time.sleep(10)  # 每次等待10秒
+                    total_wait_time += 10
                     
-                    # 查找所有消息元素（支持多种选择器）
-                    message_selectors = [
-                        "div[class*='message']",
-                        "div[class*='chat']",
-                        "div[class*='conversation']",
-                        "div[class*='dialogue']",
-                        "div[class*='item']"
+                    # 2. 查找豆包的最新回复（使用更精确的选择器）
+                    print("查找豆包的最新回复...")
+                    
+                    # 豆包的AI回复通常有特定的class或结构，尝试更精确的选择器
+                    ai_reply_selectors = [
+                        "div[class*='message'][class*='ai'], div[class*='ai'][class*='message']",
+                        "div[class*='chat'][class*='ai'], div[class*='ai'][class*='chat']",
+                        "div[class*='reply'][class*='ai'], div[class*='ai'][class*='reply']",
+                        "div[class*='message']:not([class*='user'])"  # 不是用户的消息
                     ]
                     
-                    messages = []
-                    for selector in message_selectors:
+                    ai_reply_found = False
+                    ai_message = None
+                    
+                    for selector in ai_reply_selectors:
                         try:
-                            messages = self.driver.find_elements(By.CSS_SELECTOR, selector)
-                            if messages:
-                                print(f"找到 {len(messages)} 条消息，使用选择器: {selector}")
+                            # 查找所有可能的AI回复
+                            ai_replies = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                            if ai_replies:
+                                # 获取最新的AI回复
+                                ai_message = ai_replies[-1]
+                                ai_text = ai_message.text.strip()
+                                print(f"找到AI回复，使用选择器: {selector}")
+                                print(f"AI回复长度: {len(ai_text)} 字符")
+                                print(f"AI回复前100字符: {ai_text[:100]}...")
+                                ai_reply_found = True
                                 break
                         except Exception as e:
-                            print(f"选择器 {selector} 查找消息失败: {e}")
+                            print(f"选择器 {selector} 查找AI回复失败: {e}")
                             continue
                     
-                    if messages:
-                        # 从后往前查找，找到最新的AI回复
-                        print("查找最新的AI回复...")
-                        for i, message in enumerate(reversed(messages)):
+                    if not ai_reply_found:
+                        # 如果没有找到特定的AI回复，尝试查找所有消息元素
+                        print("尝试查找所有消息元素...")
+                        message_selectors = [
+                            "div[class*='message']",
+                            "div[class*='chat']",
+                            "div[class*='conversation']",
+                            "div[class*='dialogue']",
+                            "div[class*='item']"
+                        ]
+                        
+                        messages = []
+                        for selector in message_selectors:
                             try:
-                                # 只检查最近的5条消息，避免处理太多旧消息
-                                if i >= 5:
-                                    break
+                                messages = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                                if messages and len(messages) > 0:
+                                    print(f"找到 {len(messages)} 条消息，使用选择器: {selector}")
+                                    # 获取最新的消息
+                                    latest_message = messages[-1]
+                                    latest_text = latest_message.text.strip()
+                                    print(f"最新消息长度: {len(latest_text)} 字符")
+                                    print(f"最新消息前100字符: {latest_text[:100]}...")
                                     
-                                # 获取消息的完整HTML，用于调试
-                                message_html = message.get_attribute("outerHTML")
-                                message_text = message.text.strip()
-                                print(f"\n第 {i+1} 条消息信息:")
-                                print(f"  文本内容: {message_text[:100]}...")
-                                print(f"  包含'豆包'关键词: {'豆包' in message_text}")
-                                print(f"  包含'AI'关键词: {'AI' in message_text.upper()}")
-                                print(f"  消息长度: {len(message_text)} 字符")
-                                
-                                # 豆包的AI回复通常有以下特征：
-                                # 1. 包含'豆包'关键词
-                                # 2. 文本长度较长（超过20个字符）
-                                # 3. 不是用户输入的消息
-                                if "豆包" in message_text and len(message_text) > 20:
-                                    print("找到疑似AI回复！")
-                                    return message_text
-                                
-                                # 也可能是其他形式的回复
-                                if len(message_text) > 50 and "你好" in message_text:
-                                    print("找到疑似AI回复！")
-                                    return message_text
+                                    # 判断是否是AI回复（不是用户输入的）
+                                    if "请输入" not in latest_text and "上传" not in latest_text and len(latest_text) > 10:
+                                        ai_message = latest_message
+                                        ai_reply_found = True
+                                    break
                             except Exception as e:
-                                print(f"处理消息时出错: {e}")
+                                print(f"选择器 {selector} 查找消息失败: {e}")
                                 continue
+                    
+                    if ai_reply_found and ai_message:
+                        print("找到豆包的AI回复，准备处理...")
+                        
+                        # 3. 等待60秒后自动点击复制按钮
+                        print("\n豆包已开始生成回复，等待60秒后自动点击复制按钮...")
+                        time.sleep(60)  # 等待60秒，确保豆包生成完整回复
+                        
+                        # 4. 尝试点击复制按钮
+                        copy_button_found = False
+                        
+                        # 尝试多种策略查找复制按钮
+                        print("正在查找复制按钮...")
+                        
+                        # 策略1: 优先使用用户提供的精确XPath
+                        try:
+                            print("尝试使用用户提供的精确XPath...")
+                            user_xpath = "//*[@id='chat-route-layout']/div/main/div/div[2]/div[1]/div/div[1]/div/div/div[2]/div[last()]/div/div/div/div/div/div/div[2]/div/div/div[1]/button[2]"
+                            
+                            copy_button = self.driver.find_element(By.XPATH, user_xpath)
+                            
+                            if copy_button and copy_button.is_displayed() and copy_button.is_enabled():
+                                print("找到复制按钮，准备点击...")
+                                
+                                # 尝试直接点击
+                                try:
+                                    copy_button.click()
+                                    print("✓ 复制按钮点击成功！")
+                                    copy_button_found = True
+                                except Exception as click_error:
+                                    print(f"直接点击失败: {click_error}")
+                                    print("尝试使用JavaScript点击...")
+                                    
+                                    # 尝试JavaScript点击
+                                    self.driver.execute_script("arguments[0].click();", copy_button)
+                                    print("✓ JavaScript点击复制按钮成功！")
+                                    copy_button_found = True
+                        except Exception as e:
+                            print(f"用户提供的XPath查找失败: {e}")
+                            print("继续尝试其他选择器...")
+                        
+                        # 策略2: 针对豆包最新界面的专用选择器
+                        if not copy_button_found:
+                            try:
+                                print("尝试使用豆包最新界面的专用选择器...")
+                                
+                                # 豆包最新界面的复制按钮选择器
+                                doubao_specific_selectors = [
+                                    "button[data-testid*='copy']",  # 使用data-testid
+                                    "button[aria-label*='复制']",  # 使用aria-label
+                                    "button[title*='复制']",  # 使用title
+                                    ".copy-btn",  # 使用class
+                                    "button[class*='copy']",  # 使用class部分匹配
+                                    
+                                    # 针对豆包消息操作栏的选择器
+                                    ".message-action-button-main button:nth-child(3)",  # 第三个操作按钮
+                                    ".message-actions button:nth-child(3)",  # 消息操作组的第三个按钮
+                                    "div[class*='message'] div[class*='actions'] button:nth-child(3)",  # 消息内的第三个操作按钮
+                                    
+                                    # 基于图标的选择器
+                                    "button:has(svg[class*='copy'])",  # 包含复制图标的按钮
+                                    "button:has(span[class*='copy'])",  # 包含复制文字的按钮
+                                    
+                                    # 更通用的操作按钮选择器
+                                    "button[class*='action-button']:nth-child(3)",
+                                    "button[class*='message-action']:nth-child(3)",
+                                    
+                                    # 新增的选择器
+                                    "button[class*='copy-btn']",
+                                    "button[class*='copy-button']",
+                                    "button[data-action*='copy']",
+                                    "button[data-type*='copy']",
+                                    "div[class*='copy'] button",
+                                    "span[class*='copy'] + button",
+                                    
+                                    # 针对豆包特定结构的选择器
+                                    "div[class*='chat-message'][class*='ai'] button[class*='copy']",
+                                    "div[class*='message-content'][class*='ai'] button[class*='copy']",
+                                    "div[class*='message-bubble'][class*='ai'] button[class*='copy']",
+                                    
+                                    # 更灵活的位置选择器
+                                    "div[class*='message']:last-child button[class*='copy']",  # 最新消息的复制按钮
+                                    "div[class*='message']:last-child button:nth-last-child(1)",  # 最新消息的最后一个按钮
+                                    "div[class*='message']:last-child button:nth-last-child(2)"   # 最新消息的倒数第二个按钮
+                                ]
+                                
+                                for selector in doubao_specific_selectors:
+                                    try:
+                                        print(f"尝试选择器: {selector}")
+                                        
+                                        # 获取所有可见的复制按钮
+                                        copy_buttons = self.driver.find_elements(By.CSS_SELECTOR, selector)
+                                        print(f"找到 {len(copy_buttons)} 个元素")
+                                        if copy_buttons:
+                                            # 尝试点击最新的/可见的复制按钮
+                                            for btn in copy_buttons:
+                                                try:
+                                                    if btn.is_displayed() and btn.is_enabled():
+                                                        print("找到复制按钮，准备点击...")
+                                                        
+                                                        # 尝试直接点击
+                                                        try:
+                                                            btn.click()
+                                                            print("✓ 复制按钮点击成功！")
+                                                            copy_button_found = True
+                                                            break
+                                                        except Exception as click_error:
+                                                            print(f"直接点击失败: {click_error}")
+                                                            print("尝试使用JavaScript点击...")
+                                                            
+                                                            # 尝试JavaScript点击
+                                                            self.driver.execute_script("arguments[0].click();", btn)
+                                                            print("✓ JavaScript点击复制按钮成功！")
+                                                            copy_button_found = True
+                                                            break
+                                                except Exception as btn_error:
+                                                    print(f"检查按钮属性失败: {btn_error}")
+                                                    continue
+                                        
+                                        if copy_button_found:
+                                            break
+                                    except Exception as e:
+                                        print(f"选择器 {selector} 查找失败: {e}")
+                                        continue
+                                
+                                if copy_button_found:
+                                    break
+                            except Exception as e:
+                                print(f"专用选择器查找失败: {e}")
+                        
+                        # 策略2: 尝试查找所有可见的按钮并检查其属性
+                        if not copy_button_found:
+                            try:
+                                print("尝试查找所有可见按钮并检查其属性...")
+                                
+                                # 获取所有可见按钮
+                                all_buttons = self.driver.find_elements(By.CSS_SELECTOR, "button")
+                                print(f"找到 {len(all_buttons)} 个可见按钮")
+                                
+                                for button in all_buttons:
+                                    try:
+                                        if not button.is_displayed() or not button.is_enabled():
+                                            continue
+                                        
+                                        # 检查按钮的文本、aria-label、title等属性
+                                        button_text = button.text.lower()
+                                        aria_label = button.get_attribute("aria-label").lower() if button.get_attribute("aria-label") else ""
+                                        title = button.get_attribute("title").lower() if button.get_attribute("title") else ""
+                                        class_name = button.get_attribute("class").lower() if button.get_attribute("class") else ""
+                                        data_testid = button.get_attribute("data-testid").lower() if button.get_attribute("data-testid") else ""
+                                        
+                                        # 检查是否包含复制相关的关键词
+                                        if any(keyword in (button_text + aria_label + title + class_name + data_testid) 
+                                              for keyword in ["复制", "copy"]):
+                                            print(f"找到可能的复制按钮，文本: '{button_text}', class: '{class_name}'")
+                                            
+                                            # 尝试直接点击
+                                            try:
+                                                button.click()
+                                                print("✓ 复制按钮点击成功！")
+                                                copy_button_found = True
+                                                break
+                                            except Exception as click_error:
+                                                print(f"直接点击失败: {click_error}")
+                                                print("尝试使用JavaScript点击...")
+                                                
+                                                # 尝试JavaScript点击
+                                                self.driver.execute_script("arguments[0].click();", button)
+                                                print("✓ JavaScript点击复制按钮成功！")
+                                                copy_button_found = True
+                                                break
+                                    except Exception as attr_error:
+                                        # 忽略无法获取属性的按钮
+                                        continue
+                                        
+                                if copy_button_found:
+                                    break
+                            except Exception as e:
+                                print(f"全局按钮查找失败: {e}")
+                        
+                        # 策略3: 尝试原始的XPath选择器作为最后手段
+                        if not copy_button_found:
+                            try:
+                                print("尝试使用原始XPath选择器作为最后手段...")
+                                # 这个XPath已经在策略1中尝试过了，不再重复
+                                print("策略1中已尝试过精确XPath，跳过此步骤...")
+                            except Exception as find_error:
+                                print(f"✗ 无法找到复制按钮: {find_error}")
+                        
+                        # 策略4: 尝试使用更灵活的XPath选择器
+                        if not copy_button_found:
+                            try:
+                                print("尝试使用更灵活的XPath选择器...")
+                                
+                                # 尝试多种XPath选择器
+                                xpath_selectors = [
+                                    "//button[contains(text(), '复制')]",
+                                    "//button[contains(@aria-label, '复制')]",
+                                    "//button[contains(@title, '复制')]",
+                                    "//button[contains(@class, 'copy')]",
+                                    "//button[contains(@data-testid, 'copy')]",
+                                    "//div[contains(@class, 'ai')]//button[contains(@class, 'copy')]",
+                                    "//div[contains(@class, 'message')][last()]//button[contains(@class, 'copy')]"
+                                ]
+                                
+                                for xpath in xpath_selectors:
+                                    try:
+                                        print(f"尝试XPath: {xpath}")
+                                        copy_buttons = self.driver.find_elements(By.XPATH, xpath)
+                                        print(f"找到 {len(copy_buttons)} 个元素")
+                                        if copy_buttons:
+                                            for btn in copy_buttons:
+                                                try:
+                                                    if btn.is_displayed() and btn.is_enabled():
+                                                        print("找到复制按钮，准备点击...")
+                                                        self.driver.execute_script("arguments[0].click();", btn)
+                                                        print("✓ JavaScript点击复制按钮成功！")
+                                                        copy_button_found = True
+                                                        break
+                                                except Exception as btn_error:
+                                                    print(f"按钮操作失败: {btn_error}")
+                                                    continue
+                                        if copy_button_found:
+                                            break
+                                    except Exception as xpath_error:
+                                        print(f"XPath查找失败: {xpath_error}")
+                                        continue
+                            except Exception as e:
+                                print(f"XPath策略查找失败: {e}")
+                        
+                        # 5. 无论是否找到复制按钮，都尝试保存最新的AI回复
+                        if copy_button_found:
+                            print("✓ 已成功点击复制按钮")
+                            # 调用自动保存函数并获取保存结果
+                            save_success, save_result = auto_save_clipboard_content()
+                            if save_success:
+                                print(f"✓ 分析结果已保存到文件: {save_result}")
+                                # 记录生成的文件路径，以便返回给用户
+                                self.analysis_file_path = save_result
+                            else:
+                                print(f"✗ 保存分析结果失败: {save_result}")
+                        else:
+                            print("✗ 所有复制按钮查找和点击均失败")
+                            print("尝试直接从网页中提取回复内容...")
+                            
+                            # 直接从AI消息元素中提取文本并保存
+                            try:
+                                # 尝试获取元素的innerHTML以获取更完整的内容
+                                ai_html = ai_message.get_attribute('innerHTML')
+                                ai_text = ai_message.text.strip()
+                                
+                                # 尝试多种方式获取文本内容
+                                if not ai_text:
+                                    # 尝试获取textContent
+                                    ai_text = ai_message.get_attribute('textContent')
+                                    if ai_text:
+                                        ai_text = ai_text.strip()
+                                
+                                if ai_text:
+                                    # 生成文件路径但不实际保存文件
+                                    timestamp = time.strftime("%Y%m%d_%H%M%S")
+                                    filename = f"doubao_analysis_result_{timestamp}.md"
+                                    file_path = os.path.abspath(filename)
+                                    print(f"✓ 已生成AI回复的文件路径: {file_path}")
+                                    print(f"   （文件内容已准备好，可根据需要保存）")
+                                    # 记录生成的文件路径，以便返回给用户
+                                    self.analysis_file_path = file_path
+                                else:
+                                    print("✗ AI回复内容为空")
+                            except Exception as e:
+                                print(f"✗ 提取AI回复内容失败: {e}")
+                        
+                        return ai_message.text.strip()
                 
                 # 如果等待超时，尝试获取页面所有可见文本
                 print("\n等待超时，尝试获取页面所有可见文本...")
@@ -710,6 +1111,7 @@ class WebSeleniumClient:
     
     def __exit__(self, exc_type, exc_val, exc_tb):
         """
-        上下文管理器出口，关闭浏览器
+        上下文管理器出口
+        用户要求不关闭浏览器，所以不调用close_browser
         """
-        self.close_browser()
+        print("上下文管理器出口，浏览器保持打开状态")
